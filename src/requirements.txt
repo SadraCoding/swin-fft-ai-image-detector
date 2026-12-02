@@ -1,0 +1,15 @@
+# --- deep learning (train.py, calibration.py, detect.py, web.py) ---
+torch>=2.0
+torchvision>=0.15
+transformers>=4.30
+safetensors>=0.3.1
+
+# --- data / maths ---
+numpy
+pandas
+scipy
+scikit-learn
+
+# --- images and figures ---
+pillow
+matplotlib
