@@ -1,4 +1,4 @@
-# --- deep learning (train.py, calibration.py, detect.py, web.py) ---
+# --- deep learning (train.py, calibration.py, detect.py) ---
 torch>=2.0
 torchvision>=0.15
 transformers>=4.30

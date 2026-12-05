@@ -10,7 +10,7 @@ Ablation switches:
   FREQ_INPUT = "native"                        FFT of the original 200x200 image
 
 Training on the full splits (make_splits.py --full: only train.csv + val.csv):
-  python train.py --splits_dir ~/project/data/splits_full --run_name full --class_weight
+  python train.py --splits_dir data/splits_full --run_name full --class_weight
   - No test file is needed: with TEST_SPLIT="auto" the final test step is skipped if
     neither test_unseen.csv nor test_seen.csv exists.
   - --class_weight   weight the loss by inverse class frequency (use if AI/real are imbalanced)
@@ -23,8 +23,7 @@ The final-epoch model is also saved in <out_dir>/last/ (handy when there is no t
 
 Single-file layout (no package): this file also holds everything shared by the other scripts
 (settings, paths, model, checkpoint I/O, dataset, split helpers). calibration.py and detect.py
-import from it, so keep all four files (make_splits.py, train.py, calibration.py, detect.py) in
-one folder.
+import from it, so keep these four source files in one folder.
 """
 import argparse
 from contextlib import nullcontext
@@ -37,6 +36,7 @@ import shutil
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -57,7 +57,8 @@ __version__ = "1.1.0"
 # CONFIG  -- change the values here (command-line flags override them)
 # ============================================================================
 # --- run ---
-RUN_NAME = "full"              # output folder: ~/project/outputs/<RUN_NAME>
+PROJECT_ROOT = Path(os.environ.get("TRUSTCHECK_HOME", Path(__file__).resolve().parents[1])).expanduser()
+RUN_NAME = "full"              # output folder: <project>/outputs/<RUN_NAME>
 SEED = 42
 
 # --- model variant ---
@@ -79,16 +80,16 @@ GRAD_CLIP = 1.0                # max gradient norm
 EVAL_BATCH_SIZE = 64           # batch size for val and test
 NUM_WORKERS = 8
 MAX_TRAIN = 0                  # smoke test: use only N train images (0 = all)
-SPLITS_DIR = "~/project/data/splits_all"   # e.g. ~/project/data/splits_all
+SPLITS_DIR = str(PROJECT_ROOT / "data" / "splits_all")
 TEST_SPLIT = "auto"            # "auto", "test_unseen" or "test_seen"
 CLASS_WEIGHT = False           # True = inverse-frequency loss weights (imbalanced data)
 
 # --- which trained run detect.py / calibration.py use by default ---
-RUN = "full"                   # folder in ~/project/outputs/ ("" = outputs/ itself; without --run, falls back to another run)
+RUN = "full"                   # folder in <project>/outputs/ ("" = outputs/ itself; without --run, falls back to another run)
 # ============================================================================
 
 AI_IDX = 0  # logit index 0 = AI-generated, 1 = real (same as the base model)
-HOME = os.path.expanduser("~/project")
+HOME = str(PROJECT_ROOT)
 BASE = f"{HOME}/base_model"
 MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
 NATIVE_SIZE = 200
@@ -259,8 +260,8 @@ def save_checkpoint(model, use_freq, freq_input, ckpt_dir):
         shutil.copy(prep, f"{ckpt_dir}/preprocessor_config.json")
 
 
-def load_checkpoint(model, use_freq, ckpt_dir):
-    sd = load_file(f"{ckpt_dir}/model.safetensors", device=DEVICE)
+def load_checkpoint(model, use_freq, ckpt_dir, device=None):
+    sd = load_file(f"{ckpt_dir}/model.safetensors", device=device or model_device(model))
     model.load_state_dict(from_saved_keys(sd, use_freq))
 
 
@@ -413,10 +414,11 @@ def metrics(labels, scores):
 def predict(model, loader):
     """Return P(AI) for every image, in loader order."""
     model.eval()
+    device = model_device(model)
     scores = []
     for x, f, _ in loader:
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            logits = model(x.cuda(non_blocking=True), f.cuda(non_blocking=True))
+        with inference_context(device):
+            logits = model(x.to(device, non_blocking=True), f.to(device, non_blocking=True))
         scores += logits.float().softmax(-1)[:, AI_IDX].cpu().tolist()
     return np.array(scores)
 
@@ -427,7 +429,8 @@ def set_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 def main():
@@ -450,6 +453,8 @@ def main():
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--max_train", type=int, default=MAX_TRAIN, help="smoke test: use N train images")
     ap.add_argument("--num_workers", type=int, default=NUM_WORKERS)
+    ap.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto",
+                    help="training device (default: CUDA when available, otherwise CPU)")
     ap.add_argument("--splits_dir", default=SPLITS_DIR,
                     help="folder with train/val/test csv files (e.g. ~/project/data/splits_all)")
     ap.add_argument("--test_split", choices=["auto", "test_unseen", "test_seen"], default=TEST_SPLIT,
@@ -461,6 +466,21 @@ def main():
     args = ap.parse_args()
 
     use_freq = not args.no_frequency
+    for name in ("epochs", "batch_size", "eval_batch_size"):
+        if getattr(args, name) < 1:
+            ap.error(f"--{name.replace('_', '-')} must be at least 1")
+    if args.max_train < 0:
+        ap.error("--max_train cannot be negative")
+    if args.num_workers < 0:
+        ap.error("--num_workers cannot be negative")
+    if args.grad_clip <= 0:
+        ap.error("--grad_clip must be greater than 0")
+    if not 0 <= args.warmup_fraction < 1:
+        ap.error("--warmup_fraction must be in the range [0, 1)")
+    if min(args.lr, args.head_lr) <= 0 or args.weight_decay < 0:
+        ap.error("learning rates must be positive and weight decay cannot be negative")
+
+    device = select_device(args.device)
     set_seed(args.seed)
     out_dir = f"{HOME}/outputs/{args.run_name}"
     os.makedirs(out_dir, exist_ok=True)
@@ -474,20 +494,25 @@ def main():
     val_df = pd.read_csv(f"{splits_dir}/val.csv")
     test_df = pd.read_csv(f"{splits_dir}/{test_name}.csv") if test_name else None
     if args.max_train:
-        train_df = train_df.sample(args.max_train, random_state=args.seed)
-        val_df = val_df.sample(min(len(val_df), args.max_train // 4), random_state=args.seed)
+        train_df = train_df.sample(min(args.max_train, len(train_df)), random_state=args.seed)
+        val_limit = max(1, args.max_train // 4)
+        val_df = val_df.sample(min(len(val_df), val_limit), random_state=args.seed)
     val_df = drop_unreadable(val_df, "val", args.num_workers)
     if test_df is not None:
         test_df = drop_unreadable(test_df, test_name, args.num_workers)
+    if train_df.empty:
+        ap.error("the training split contains no rows")
+    if val_df.empty:
+        ap.error("the validation split contains no rows")
 
     def make_ds(df, train):
         return ImageCsvDataset(df, train, use_freq, args.freq_input)
 
     g = torch.Generator()
     g.manual_seed(args.seed)
-    kw = dict(num_workers=args.num_workers, pin_memory=True)
+    kw = dict(num_workers=args.num_workers, pin_memory=torch.device(device).type == "cuda")
     train_loader = DataLoader(make_ds(train_df, True), batch_size=args.batch_size,
-                              shuffle=True, drop_last=True, generator=g, **kw)
+                              shuffle=True, drop_last=False, generator=g, **kw)
     val_loader = DataLoader(make_ds(val_df, False), batch_size=args.eval_batch_size, **kw)
     test_loader = (DataLoader(make_ds(test_df, False), batch_size=args.eval_batch_size, **kw)
                    if test_df is not None else None)
@@ -496,10 +521,13 @@ def main():
     if args.class_weight:  # index 0 = AI, 1 = real (model convention)
         n_ai = int((train_df.label == 1).sum())
         n_real = len(train_df) - n_ai
-        class_w = torch.tensor([len(train_df) / (2 * n_ai), len(train_df) / (2 * n_real)]).cuda()
+        if not n_ai or not n_real:
+            ap.error("--class_weight requires both AI and real images in the training split")
+        class_w = torch.tensor([len(train_df) / (2 * n_ai), len(train_df) / (2 * n_real)],
+                              device=device)
         print(f"class weights (AI, real): {class_w.tolist()}  [train AI={n_ai} real={n_real}]")
 
-    model = Detector(use_freq).cuda()
+    model = Detector(use_freq).to(device)
     n_freq = sum(p.numel() for p in model.freq.parameters()) if use_freq else 0
     print(f"variant: {'hybrid-' + args.freq_input if use_freq else 'swin-only'} | "
           f"freq-branch params: {n_freq / 1e3:.0f}K")
@@ -527,7 +555,7 @@ def main():
     start_epoch = 0
     if args.resume:
         if os.path.exists(resume_path):
-            st = torch.load(resume_path, map_location="cuda")
+            st = torch.load(resume_path, map_location=device)
             model.load_state_dict(st["model"])
             optim.load_state_dict(st["optim"])
             start_epoch, step = st["epoch"], st["step"]
@@ -541,8 +569,10 @@ def main():
         running = 0.0
         for i, (x, f, y) in enumerate(train_loader):
             set_lr(step)
-            x, f, y = x.cuda(non_blocking=True), f.cuda(non_blocking=True), y.cuda(non_blocking=True)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            x = x.to(device, non_blocking=True)
+            f = f.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            with inference_context(device):
                 logits = model(x, f)
             loss = F.cross_entropy(logits.float(), y, weight=class_w)
             optim.zero_grad(set_to_none=True)
@@ -572,8 +602,8 @@ def main():
     # Final report with the best checkpoint (skipped when the splits have no test file)
     test_m, per_gen = None, {}
     if test_loader is not None:
-        best = Detector(use_freq).cuda()
-        load_checkpoint(best, use_freq, ckpt_dir)
+        best = Detector(use_freq).to(device)
+        load_checkpoint(best, use_freq, ckpt_dir, device=device)
         test_scores = predict(best, test_loader)
         test_df = test_df.copy()
         test_df["score"] = test_scores
@@ -605,7 +635,8 @@ def main():
         "checkpoint_sha256": sha256(ckpt),
         "versions": {"torch": torch.__version__, "transformers": transformers.__version__,
                      "python": platform.python_version()},
-        "gpu": torch.cuda.get_device_name(0),
+        "device": device,
+        "gpu": torch.cuda.get_device_name(0) if torch.device(device).type == "cuda" else None,
         "label_convention": "csv: 1=AI,0=real; logits: index0=AI,index1=real; AI_IDX=0",
     }
     with open(f"{out_dir}/run_info.json", "w") as fh:
