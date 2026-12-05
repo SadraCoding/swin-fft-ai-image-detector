@@ -21,7 +21,6 @@ github/
     ├── calibration.py
     ├── detect.py
     ├── make_splits.py
-    ├── requirements.txt
     └── train.py
 ```
 
