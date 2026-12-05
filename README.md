@@ -1,4 +1,20 @@
+<div align="center">
+
 # Swin-FFT AI Image Detector
+
+**Hybrid Swin + FFT detection for AI-generated and real images**
+
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![Hugging Face](https://img.shields.io/badge/🤗%20Hugging%20Face-FFD21E?style=for-the-badge&logoColor=000000)](https://huggingface.co/SadraCoding/swin-fft-ai-image-detector)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f?style=for-the-badge)](LICENSE)
+
+[![Model](https://img.shields.io/badge/Download%20Model-6F42C1?style=for-the-badge)](https://huggingface.co/SadraCoding/swin-fft-ai-image-detector)
+[![Dataset](https://img.shields.io/badge/View%20ArtiFact-1F6FEB?style=for-the-badge)](https://www.kaggle.com/datasets/awsaf49/artifact-dataset)
+[![License](https://img.shields.io/badge/License%20Details-EF6C00?style=for-the-badge)](#data-model-and-licensing)
+[![Quick Start](https://img.shields.io/badge/Quick%20Start-0A7EA4?style=for-the-badge)](#setup)
+
+</div>
 
 This project estimates whether an image is a real photograph or AI-generated. It
 combines a pretrained Swin image backbone with an optional frequency-domain
@@ -10,13 +26,22 @@ dataset, model weights, or the web interface. The trained checkpoint and its
 calibration files are published separately on
 [Hugging Face](https://huggingface.co/SadraCoding/swin-fft-ai-image-detector).
 
+## Contents
+
+- [What is included](#what-is-included)
+- [Setup](#setup)
+- [Dataset and split generation](#dataset-and-split-generation)
+- [Train, calibrate, and detect](#train-calibrate-and-detect)
+- [Results and limitations](#results-and-limitations)
+- [Data, model, and licensing](#data-model-and-licensing)
+
+
 ## What is included
 
 ```text
 github/
 ├── LICENSE
 ├── README.md
-├── requirements-cpu.txt
 └── src/
     ├── calibration.py
     ├── detect.py
@@ -39,24 +64,13 @@ The published checkpoint is the hybrid model with resized-image FFT input.
 
 ## Setup
 
-Use Python with the packages listed in `src/requirements.txt`.
-
-For a CUDA setup:
+Use Python with the packages listed in `src/requirements.txt`:
 
 ```bash
 python -m pip install -r src/requirements.txt
 ```
 
-For CPU-only inference, install the CPU PyTorch wheels first:
-
-```bash
-python -m pip install -r requirements-cpu.txt
-python -m pip install -r src/requirements.txt
-```
-
-Training is supported on CPU but will be substantially slower; CUDA is used
-automatically when available. By default, paths are relative to this `github/`
-folder.
+By default, paths are relative to this `github/` folder.
 
 Download the base image-classification model into `base_model/` before training:
 
@@ -150,8 +164,7 @@ python src/detect.py photo.jpg --run full --technical
 ```
 
 `--fast` prints a concise result. The default mode also generates a figure and
-explanation; use `--no_figure` to skip the figure or `--device cpu` to force CPU
-inference.
+explanation; use `--no_figure` to skip the figure.
 
 ## Results and limitations
 
